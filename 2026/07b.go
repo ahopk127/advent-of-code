@@ -11,6 +11,8 @@ import (
 	"strconv"
 )
 
+const ENABLE_LOG = true
+
 func assert1[T any](x T, err error) T {
 	if err != nil {
 		panic(err)
@@ -39,30 +41,38 @@ func (c Coordinates) Average(o Coordinates) Coordinates {
 	return Coordinates{x: (c.x + o.x)/2, y: (c.y + o.y)/2}
 }
 
+func (c Coordinates) String() string {
+	return fmt.Sprintf("%d,%d", c.x, c.y)
+}
+
 type Instruction interface{
-	ComputePosition(item string, positions map[string]Coordinates) (Coordinates, bool)
+	ComputePosition(item string, rd *RecursionData) (Coordinates, bool)
 	Letters() []string
 }
 
 type InstructionAt struct{ item string; coords Coordinates }
 
-func (i InstructionAt) ComputePosition(item string, positions map[string]Coordinates) (Coordinates, bool) {
+func (i InstructionAt) ComputePosition(item string, rd *RecursionData) (Coordinates, bool) {
 	return i.coords, item == i.item
 }
 
 func (i InstructionAt) Letters() []string { return []string{i.item} }
+
+func (i InstructionAt) String() string {
+	return fmt.Sprintf("(%s = %v)", i.item, i.coords)
+}
 
 type InstructionFrom struct {
 	start, item string
 	offset Coordinates
 }
 
-func (i InstructionFrom) ComputePosition(item string, positions map[string]Coordinates) (Coordinates, bool) {
+func (i InstructionFrom) ComputePosition(item string, rd *RecursionData) (Coordinates, bool) {
 	if item == i.item {
-		var position, found = positions[i.start]
+		var position, found = rd.ComputePosition(i.start)
 		return position.Plus(i.offset), found
 	} else if item == i.start {
-		var position, found = positions[i.item]
+		var position, found = rd.ComputePosition(i.item)
 		return position.Minus(i.offset), found
 	}
 	return Coordinates{}, false
@@ -70,26 +80,43 @@ func (i InstructionFrom) ComputePosition(item string, positions map[string]Coord
 
 func (i InstructionFrom) Letters() []string { return []string{i.item, i.start} }
 
+func (i InstructionFrom) String() string {
+	return fmt.Sprintf("(%s = %s + %v)", i.item, i.start, i.offset)
+}
+
 type InstructionBetween struct{ item, a, b string }
 
-func (i InstructionBetween) ComputePosition(item string, positions map[string]Coordinates) (Coordinates, bool) {
+func (i InstructionBetween) ComputePosition(item string, rd *RecursionData) (Coordinates, bool) {
 	if item == i.item {
-		var coordsA, foundA = positions[i.a]
-		var coordsB, foundB = positions[i.b]
+		var coordsA, foundA = rd.ComputePosition(i.a)
+		var coordsB, foundB = rd.ComputePosition(i.b)
 		return coordsA.Average(coordsB), foundA && foundB
 	} else if item == i.a {
-		var coordsItem, foundItem = positions[i.item]
-		var coordsB, foundB = positions[i.b]
+		var coordsItem, foundItem = rd.ComputePosition(i.item)
+		var coordsB, foundB = rd.ComputePosition(i.b)
 		return coordsItem.Plus(coordsItem.Minus(coordsB)), foundItem && foundB
 	} else if item == i.b {
-		var coordsA, foundA = positions[i.a]
-		var coordsItem, foundItem = positions[i.item]
+		var coordsA, foundA = rd.ComputePosition(i.a)
+		var coordsItem, foundItem = rd.ComputePosition(i.item)
 		return coordsItem.Plus(coordsItem.Minus(coordsA)), foundItem && foundA
 	}
 	return Coordinates{}, false
 }
 
+func (i InstructionBetween) ComputePositionMatch(item string, match InstructionBetween, rd *RecursionData) (Coordinates, bool) {
+	switch {
+	case item == i.item && i.a == match.a && i.b == match.b:
+		return rd.ComputePosition(match.item)
+	default:
+		return Coordinates{}, false
+	}
+}
+
 func (i InstructionBetween) Letters() []string { return []string{i.item, i.a, i.b} }
+
+func (i InstructionBetween) String() string {
+	return fmt.Sprintf("(%s = %s ~ %s)", i.item, i.a, i.b)
+}
 
 func ParseInstruction(instruction string) Instruction {
 	if subexps := AT.FindStringSubmatch(instruction); subexps != nil {
@@ -123,46 +150,122 @@ func ParseInstructions(r io.Reader) (map[string][]Instruction, error) {
 	return instructions, scanner.Err()
 }
 
-func ComputePosition(item string, instructions map[string][]Instruction) (Coordinates, bool) {
-	var letters = slices.Sorted(maps.Keys(instructions))
-	var positions = make(map[string]Coordinates, len(letters))
-	var foundAny = true
-	for foundAny {
-		foundAny = false
-		for _, letter := range letters {
-			if _, found := positions[letter]; found {
-				continue
-			}
-			for _, letterInstruction := range instructions[letter] {
-				if coords, found := letterInstruction.ComputePosition(letter, positions); found {
-					foundAny = true
-					positions[letter] = coords
-					fmt.Printf("%s is at %v, thanks to %#v.\n", letter, coords, letterInstruction)
-				}
+type RecursionData struct {
+	instructions map[string][]Instruction
+	positions map[string]Coordinates
+	lookedAt map[Instruction]bool
+	depth int
+}
+
+func NewRecursionData(instructions map[string][]Instruction) RecursionData {
+	return RecursionData{
+		instructions,
+		make(map[string]Coordinates),
+		make(map[Instruction]bool),
+		-1,
+	}
+}
+
+func (rd *RecursionData) Log(format string, args ...any) {
+	if !ENABLE_LOG {
+		return
+	}
+	for range rd.depth {
+		fmt.Print("|")
+	}
+	fmt.Printf(format, args...)
+	fmt.Println()
+}
+
+func (rd *RecursionData) Unknowns(instruction Instruction) int {
+	var unknowns = 0
+	for _, letter := range instruction.Letters() {
+		if _, found := rd.positions[letter]; !found {
+			unknowns++
+		}
+	}
+	return unknowns
+}
+
+func (rd *RecursionData) FindMatch(item string, between InstructionBetween) (InstructionBetween, bool) {
+	var unknown1, unknown2 string
+	switch item {
+	case between.item:
+		unknown1, unknown2 = between.a, between.b
+	case between.a:
+		unknown1, unknown2 = between.item, between.b
+	case between.b:
+		unknown1, unknown2 = between.item, between.a
+	}
+
+	for _, instruction := range rd.instructions[unknown1] {
+		if rd.lookedAt[instruction] {
+			continue
+		}
+		if other, found := instruction.(InstructionBetween); found {
+			if other != between && slices.Contains(instruction.Letters(), unknown2) {
+				return other, true
 			}
 		}
+	}
 
-		if coords, found := positions[item]; found {
+	return InstructionBetween{}, false
+}
+
+func (rd *RecursionData) ComputePosition(item string) (Coordinates, bool) {
+	rd.depth++
+	defer func(){ rd.depth-- }()
+	if coords, found := rd.positions[item]; found {
+		return coords, true
+	}
+
+	rd.Log("looking at item %s with instructions %v", item, rd.instructions[item])
+	for _, instruction := range rd.instructions[item] {
+		if rd.lookedAt[instruction] {
+			continue
+		} else {
+			rd.lookedAt[instruction] = true
+			defer func(){ rd.lookedAt[instruction] = false }()
+		}
+
+		rd.Log("looking at instruction %s", item)
+
+		if coords, found := instruction.ComputePosition(item, rd); found {
+			rd.Log("found coordinates %v", coords)
 			return coords, true
 		}
 
-		fmt.Println("done round")
-		fmt.Println()
+		var unknowns = rd.Unknowns(instruction)
+		rd.Log("%s has %d unknowns, not solved", instruction, unknowns)
+
+		if between, found := instruction.(InstructionBetween); found {
+			rd.Log("%s is between, trying for a match", between)
+			if other, matchFound := rd.FindMatch(item, between); matchFound {
+				rd.Log("match for %s: %v, %v", item, between, other)
+				if coords, found := between.ComputePositionMatch(item, other, rd); found {
+					return coords, true
+				}
+			}
+		}
 	}
 
 	return Coordinates{}, false
 }
 
+const TO_COMPUTE = "X"
+
 func main() {
 	var instructions = assert1(ParseInstructions(os.Stdin))
-	for _, letter := range slices.Sorted(maps.Keys(instructions)) {
-		fmt.Println("INSTRUCTIONS FOR", letter)
-		for _, part := range instructions[letter] {
-			fmt.Printf("%#v\n", part)
+	if ENABLE_LOG {
+		for _, letter := range slices.Sorted(maps.Keys(instructions)) {
+			fmt.Println(letter, instructions[letter])
 		}
+		fmt.Println()
 	}
-	fmt.Println()
-	var position, found = ComputePosition("X", instructions)
-	if !found { panic("X not found") }
-	fmt.Printf("%d,%d", position.x, position.y)
+	var rd = NewRecursionData(instructions)
+	if position, found := rd.ComputePosition(TO_COMPUTE); found {
+		fmt.Println(position)
+	} else {
+		panic("item not found")
+	}
 }
