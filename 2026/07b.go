@@ -103,10 +103,12 @@ func (i InstructionBetween) ComputePosition(item string, rd *RecursionData) (Coo
 	return Coordinates{}, false
 }
 
-func (i InstructionBetween) ComputePositionMatch(item string, match InstructionBetween, rd *RecursionData) (Coordinates, bool) {
+func (i InstructionBetween) ComputePositionMatch(item string, matchInfo MatchInfo, rd *RecursionData) (Coordinates, bool) {
 	switch {
-	case item == i.item && i.a == match.a && i.b == match.b:
-		return rd.ComputePosition(match.item)
+	case item == i.item && matchInfo.unknown == matchInfo.other.item:
+		return rd.ComputePosition(matchInfo.unknown)
+	case item != i.item && matchInfo.unknown != matchInfo.other.item:
+		return rd.ComputePosition(matchInfo.unknown)
 	default:
 		return Coordinates{}, false
 	}
@@ -187,7 +189,16 @@ func (rd *RecursionData) Unknowns(instruction Instruction) int {
 	return unknowns
 }
 
-func (rd *RecursionData) FindMatch(item string, between InstructionBetween) (InstructionBetween, bool) {
+type MatchInfo struct {
+	original, other InstructionBetween
+	unknown string
+}
+
+func (mi MatchInfo) String() string {
+	return fmt.Sprintf("%s matches %s, unknown is %s", mi.original, mi.other, mi.unknown)
+}
+
+func (rd *RecursionData) FindMatch(item string, between InstructionBetween) (MatchInfo, bool) {
 	var unknown1, unknown2 string
 	switch item {
 	case between.item:
@@ -204,12 +215,16 @@ func (rd *RecursionData) FindMatch(item string, between InstructionBetween) (Ins
 		}
 		if other, found := instruction.(InstructionBetween); found {
 			if other != between && slices.Contains(instruction.Letters(), unknown2) {
-				return other, true
+				var letters = instruction.Letters()
+				var unknown = slices.DeleteFunc(letters, func (s string) bool {
+					return s == unknown1 || s == unknown2
+				})[0]
+				return MatchInfo{original: between, other: other, unknown: unknown}, true
 			}
 		}
 	}
 
-	return InstructionBetween{}, false
+	return MatchInfo{}, false
 }
 
 func (rd *RecursionData) ComputePosition(item string) (Coordinates, bool) {
@@ -228,7 +243,7 @@ func (rd *RecursionData) ComputePosition(item string) (Coordinates, bool) {
 			defer func(){ rd.lookedAt[instruction] = false }()
 		}
 
-		rd.Log("looking at instruction %s", item)
+		rd.Log("looking at instruction %s", instruction)
 
 		if coords, found := instruction.ComputePosition(item, rd); found {
 			rd.Log("found coordinates %v", coords)
@@ -240,9 +255,9 @@ func (rd *RecursionData) ComputePosition(item string) (Coordinates, bool) {
 
 		if between, found := instruction.(InstructionBetween); found {
 			rd.Log("%s is between, trying for a match", between)
-			if other, matchFound := rd.FindMatch(item, between); matchFound {
-				rd.Log("match for %s: %v, %v", item, between, other)
-				if coords, found := between.ComputePositionMatch(item, other, rd); found {
+			if matchInfo, matchFound := rd.FindMatch(item, between); matchFound {
+				rd.Log("found match: %s", matchInfo)
+				if coords, found := between.ComputePositionMatch(item, matchInfo, rd); found {
 					return coords, true
 				}
 			}
