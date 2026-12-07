@@ -11,7 +11,10 @@ import (
 	"strconv"
 )
 
-const ENABLE_LOG = false
+const (
+	ENABLE_LOG = false
+	ITEM_TO_SEARCH_FOR = "X"
+)
 
 func assert1[T any](x T, err error) T {
 	if err != nil {
@@ -20,12 +23,6 @@ func assert1[T any](x T, err error) T {
 		return x
 	}
 }
-
-var (
-	AT      = regexp.MustCompile(`(\w+) is at (\d+),(\d+)`)
-	FROM    = regexp.MustCompile(`(\w+) is ([+-]\d+),([+-]\d+) from (\w+)`)
-	BETWEEN = regexp.MustCompile(`(\w+) is between (\w+) and (\w+)`)
-)
 
 type Coordinates struct{ x, y int }
 
@@ -46,10 +43,13 @@ func (c Coordinates) String() string {
 }
 
 type Instruction interface{
+	// Using my info, try to find the position of ITEM
 	ComputePosition(item string, rd *RecursionData) (Coordinates, bool)
+	// Return a list of all items I contain
 	Letters() []string
 }
 
+// The instruction "ITEM is at COORDS"
 type InstructionAt struct{ item string; coords Coordinates }
 
 func (i InstructionAt) ComputePosition(item string, rd *RecursionData) (Coordinates, bool) {
@@ -62,6 +62,7 @@ func (i InstructionAt) String() string {
 	return fmt.Sprintf("(%s = %v)", i.item, i.coords)
 }
 
+// The instruction ITEM is OFFSET from START
 type InstructionFrom struct {
 	start, item string
 	offset Coordinates
@@ -84,6 +85,7 @@ func (i InstructionFrom) String() string {
 	return fmt.Sprintf("(%s = %s + %v)", i.item, i.start, i.offset)
 }
 
+// The instruction ITEM is between A and B
 type InstructionBetween struct{ item, a, b string }
 
 func (i InstructionBetween) ComputePosition(item string, rd *RecursionData) (Coordinates, bool) {
@@ -103,21 +105,32 @@ func (i InstructionBetween) ComputePosition(item string, rd *RecursionData) (Coo
 	return Coordinates{}, false
 }
 
+// Like ComputePosition, but for the special case where I have two betweens with two linked unknowns
 func (i InstructionBetween) ComputePositionMatch(item string, matchInfo MatchInfo, rd *RecursionData) (Coordinates, bool) {
-	rd.Log("%#v", matchInfo)
 	var position, found = rd.ComputePosition(matchInfo.unknown)
 	if !found {
 		return Coordinates{}, false
 	}
 	var offset Coordinates
 
+	// let X be unknown, K be known (its position is the variable position),
+	// A and B be links in i, C and D be their equivalents in other
 	switch {
 	case item == i.item && matchInfo.unknown == matchInfo.other.item:
+		// A - X - B
+		// |o1 | o2|
+		// C - K - D
 		offset = matchInfo.offset1.Average(matchInfo.offset2)
-	case item != i.item && matchInfo.unknown != matchInfo.other.item && i.item == matchInfo.join1:
-		offset = matchInfo.offset2.Plus(matchInfo.offset2.Minus(matchInfo.offset1))
 	case item != i.item && matchInfo.unknown != matchInfo.other.item && i.item != matchInfo.join1:
+		// X - A - B
+		// | o1| o2|
+		// K - C - D
 		offset = matchInfo.offset1.Plus(matchInfo.offset1.Minus(matchInfo.offset2))
+	case item != i.item && matchInfo.unknown != matchInfo.other.item && i.item == matchInfo.join1:
+		// X - B - A
+		// | o2| o1|
+		// K - D - C
+		offset = matchInfo.offset2.Plus(matchInfo.offset2.Minus(matchInfo.offset1))
 	default:
 		panic("unrecognized match case")
 	}
@@ -130,6 +143,14 @@ func (i InstructionBetween) String() string {
 	return fmt.Sprintf("(%s = %s ~ %s)", i.item, i.a, i.b)
 }
 
+// Regular expressions for the input patterns
+var (
+	AT      = regexp.MustCompile(`(\w+) is at (\d+),(\d+)`)
+	FROM    = regexp.MustCompile(`(\w+) is ([+-]\d+),([+-]\d+) from (\w+)`)
+	BETWEEN = regexp.MustCompile(`(\w+) is between (\w+) and (\w+)`)
+)
+
+// Parse a line and return the associated Instruction
 func ParseInstruction(instruction string) Instruction {
 	if subexps := AT.FindStringSubmatch(instruction); subexps != nil {
 		return InstructionAt{item: subexps[1], coords: Coordinates{
@@ -146,6 +167,8 @@ func ParseInstruction(instruction string) Instruction {
 	panic("invalid pattern")
 }
 
+// Get all instructions from a reader
+// the format is a map from items to all the instructions that contain them
 func ParseInstructions(r io.Reader) (map[string][]Instruction, error) {
 	var instructions = make(map[string][]Instruction)
 	var scanner = bufio.NewScanner(r)
@@ -163,17 +186,22 @@ func ParseInstructions(r io.Reader) (map[string][]Instruction, error) {
 }
 
 type RecursionData struct {
+	// The instructions that were parsed from the input
 	instructions map[string][]Instruction
-	offsetGroups map[string]map[string]InstructionFrom
+	// A cache for the results of OffsetGroup
+	offsetGroups map[string]map[string]Coordinates
+	// A cache for the positions of found items
 	positions map[string]Coordinates
+	// Which items have been looked at (to avoid infinite recursion)
 	lookedAt map[Instruction]bool
+	// The depth of recursive calls (for logging)
 	depth int
 }
 
 func NewRecursionData(instructions map[string][]Instruction) RecursionData {
 	return RecursionData{
 		instructions,
-		make(map[string]map[string]InstructionFrom),
+		make(map[string]map[string]Coordinates),
 		make(map[string]Coordinates),
 		make(map[Instruction]bool),
 		-1,
@@ -191,61 +219,95 @@ func (rd *RecursionData) Log(format string, args ...any) {
 	fmt.Println()
 }
 
-func (rd *RecursionData) Unknowns(instruction Instruction) int {
-	var unknowns = 0
-	for _, letter := range instruction.Letters() {
-		if _, found := rd.positions[letter]; !found {
-			unknowns++
-		}
-	}
-	return unknowns
-}
-
-func (rd *RecursionData) OffsetGroup(item string) map[string]InstructionFrom {
+// Accepts an item, and finds every item a known offset from it
+// Returns a map mapping items to this offset from the original
+func (rd *RecursionData) OffsetGroup(item string) map[string]Coordinates {
 	if cachedGroup, found := rd.offsetGroups[item]; found {
 		return cachedGroup
 	}
 
-	var group = make(map[string]InstructionFrom)
-	rd.addToOffsetGroup(item, item, Coordinates{}, group)
+	var group = make(map[string]Coordinates)
+	rd.addToOffsetGroup(item, Coordinates{}, group)
 	rd.offsetGroups[item] = group
 	return group
 }
 
-func (rd *RecursionData) addToOffsetGroup(item, start string, offset Coordinates, group map[string]InstructionFrom) {
+// Adds item to the offset group with the specified offset.
+// Recursively calls itself on all items connected to item by a from rule,
+// computing their offsets from the original and passing them as arguments
+func (rd *RecursionData) addToOffsetGroup(item string, offset Coordinates, group map[string]Coordinates) {
 	if _, found := group[item]; found {
 		return
 	}
 
-	group[item] = InstructionFrom{item: item, start: start, offset: offset}
+	group[item] = offset
 	for _, instruction := range rd.instructions[item] {
-		if from, ok := instruction.(InstructionFrom); ok {
-			var fromOffset Coordinates
-			var other string
-			if item == from.item {
-				fromOffset = offset.Minus(from.offset)
-				other = from.start
-			} else if item == from.start {
-				fromOffset = offset.Plus(from.offset)
-				other = from.item
-			} else {
-				panic("should be unreachable")
-			}
-			rd.addToOffsetGroup(other, start, fromOffset, group)
+		var from, ok = instruction.(InstructionFrom)
+		if !ok {
+			continue
 		}
+
+		var fromOffset Coordinates
+		var other string
+		if item == from.item {
+			fromOffset = offset.Minus(from.offset)
+			other = from.start
+		} else if item == from.start {
+			fromOffset = offset.Plus(from.offset)
+			other = from.item
+		} else {
+			panic("should be unreachable")
+		}
+		rd.addToOffsetGroup(other, fromOffset, group)
 	}
 }
 
 type MatchInfo struct {
+	// The between instructions that are being matched
+	// original contains 'X', other contains 'K',
 	original, other InstructionBetween
+	// The two offsets between 'A'-'C' and 'B'-'D'
 	offset1, offset2 Coordinates
-	unknown, join1 string
+	// The 'K', which needs to be computed before determining anything
+	unknown string
+	// The item that corresponds to 'C' in the diagram.
+	// Used to distinguish A/C from B/D.
+	// Thanks to how I order the unknowns, we already know which is A and which is B.
+	join1 string
 }
 
 func (mi MatchInfo) String() string {
-	return fmt.Sprintf("%s matches %s, unknown is %s", mi.original, mi.other, mi.unknown)
+	return fmt.Sprintf(
+		"%s matches %s, should compute %s, offsets are %s: %s, other: %s",
+		mi.original, mi.other, mi.unknown, mi.join1, mi.offset1, mi.offset2,
+	)
 }
 
+// Try to find a match linking between & containing the provided joins
+func (rd *RecursionData) FindMatchContaining(item string, between InstructionBetween, potentialJoin1, potentialJoin2 string) (InstructionBetween, bool) {
+	for _, instruction := range rd.instructions[potentialJoin1] {
+		if rd.lookedAt[instruction] {
+			continue
+		}
+		other, ok := instruction.(InstructionBetween)
+		if !ok {
+			continue
+		}
+
+		if other != between && slices.Contains(other.Letters(), potentialJoin2) {
+			return other, true
+		}
+	}
+
+	return InstructionBetween{}, false
+}
+
+// Given a between instruction, find the one that it links to in a pattern like:
+// X - A - B      A - X - B
+// | o1| o2|  or  |o1 | o2|
+// K - C - D      C - K - D
+// where A-C and B-D are a known offset apart.
+// With this match known, I can find X given K.
 func (rd *RecursionData) FindMatch(item string, between InstructionBetween) (MatchInfo, bool) {
 	var unknown1, unknown2 string
 	switch item {
@@ -262,26 +324,45 @@ func (rd *RecursionData) FindMatch(item string, between InstructionBetween) (Mat
 
 	for potentialJoin1, offset1 := range group1 {
 		for potentialJoin2, offset2 := range group2 {
-			for _, instruction := range rd.instructions[potentialJoin1] {
-				if rd.lookedAt[instruction] {
-					continue
-				}
-				if other, found := instruction.(InstructionBetween); found {
-					if other != between && slices.Contains(instruction.Letters(), potentialJoin2) {
-						var letters = instruction.Letters()
-						var unknown = slices.DeleteFunc(letters, func (s string) bool {
-							return s == potentialJoin1 || s == potentialJoin2
-						})[0]
-						return MatchInfo{original: between, other: other, offset1: offset1.offset, offset2: offset2.offset, join1: potentialJoin1, unknown: unknown}, true
-					}
-				}
+			var other, found = rd.FindMatchContaining(item, between, potentialJoin1, potentialJoin2)
+			if !found {
+				continue
 			}
+
+			var unknown = slices.DeleteFunc(other.Letters(), func (s string) bool {
+				return s == potentialJoin1 || s == potentialJoin2
+			})[0]
+			return MatchInfo{
+				original: between, other: other,
+				offset1: offset1, offset2: offset2,
+				join1: potentialJoin1, unknown: unknown,
+			}, true
 		}
 	}
 
 	return MatchInfo{}, false
 }
 
+// Attempt to find item using a between match on instruction.
+func (rd *RecursionData) TryFindMatch(item string, instruction Instruction) (Coordinates, bool) {
+	between, ok := instruction.(InstructionBetween)
+	if !ok {
+		return Coordinates{}, false
+	}
+
+	rd.Log("%s is between, trying for a match", between)
+	matchInfo, found := rd.FindMatch(item, between)
+	if !found {
+		return Coordinates{}, false
+	}
+
+	rd.Log("found match: %s", matchInfo)
+	return between.ComputePositionMatch(item, matchInfo, rd)
+}
+
+// Recursively compute the position of the provided item.
+// Will try both Instruction's ComputePosition method
+// and InstructionBetween's ComputePositionMatch method with a valid match
 func (rd *RecursionData) ComputePosition(item string) (Coordinates, bool) {
 	rd.depth++
 	defer func(){ rd.depth-- }()
@@ -304,27 +385,16 @@ func (rd *RecursionData) ComputePosition(item string) (Coordinates, bool) {
 			rd.Log("found coordinates %v", coords)
 			rd.positions[item] = coords
 			return coords, true
+		} else if coords, found := rd.TryFindMatch(item, instruction); found {
+			rd.Log("found coordinates %v by match", coords)
+			rd.positions[item] = coords
+			return coords, true
 		}
 
-		var unknowns = rd.Unknowns(instruction)
-		rd.Log("%s has %d unknowns, not solved", instruction, unknowns)
-
-		if between, found := instruction.(InstructionBetween); found {
-			rd.Log("%s is between, trying for a match", between)
-			if matchInfo, matchFound := rd.FindMatch(item, between); matchFound {
-				rd.Log("found match: %s", matchInfo)
-				if coords, found := between.ComputePositionMatch(item, matchInfo, rd); found {
-					rd.positions[item] = coords
-					return coords, true
-				}
-			}
-		}
 	}
 
 	return Coordinates{}, false
 }
-
-const TO_COMPUTE = "X"
 
 func main() {
 	var instructions = assert1(ParseInstructions(os.Stdin))
@@ -335,7 +405,7 @@ func main() {
 		fmt.Println()
 	}
 	var rd = NewRecursionData(instructions)
-	if position, found := rd.ComputePosition(TO_COMPUTE); found {
+	if position, found := rd.ComputePosition(ITEM_TO_SEARCH_FOR); found {
 		fmt.Println(position)
 	} else {
 		panic("item not found")
