@@ -27,15 +27,23 @@ const (
 	UP_LEFT     = 'J'
 )
 
+// X_BLOCKERS = rune (anti-X) it cannot have direction X
+//            = does not have direction anti-X
+// X_REQUIRED = rune (anti-X) it must have direction X
+//            = has direction anti-X
 var (
+	HAS_UP         = []rune{VERTICAL, UP_RIGHT, UP_LEFT}
+	HAS_DOWN       = []rune{VERTICAL, DOWN_RIGHT, DOWN_LEFT}
+	HAS_LEFT       = []rune{HORIZONTAL, UP_LEFT, DOWN_LEFT}
+	HAS_RIGHT      = []rune{HORIZONTAL, UP_RIGHT, DOWN_RIGHT}
 	UP_BLOCKERS    = []rune{OBSTRUCTION, HORIZONTAL, UP_RIGHT, UP_LEFT}
-	UP_REQUIRED    = []rune{VERTICAL, DOWN_RIGHT, DOWN_LEFT}
+	UP_REQUIRED    = HAS_DOWN
 	DOWN_BLOCKERS  = []rune{OBSTRUCTION, HORIZONTAL, DOWN_RIGHT, DOWN_LEFT}
-	DOWN_REQUIRED  = []rune{VERTICAL, UP_RIGHT, UP_LEFT}
+	DOWN_REQUIRED  = HAS_UP
 	LEFT_BLOCKERS  = []rune{OBSTRUCTION, VERTICAL, UP_LEFT, DOWN_LEFT}
-	LEFT_REQUIRED  = []rune{HORIZONTAL, UP_RIGHT, DOWN_RIGHT}
+	LEFT_REQUIRED  = HAS_RIGHT
 	RIGHT_BLOCKERS = []rune{OBSTRUCTION, VERTICAL, UP_RIGHT, DOWN_RIGHT}
-	RIGHT_REQUIRED = []rune{HORIZONTAL, UP_LEFT, DOWN_LEFT}
+	RIGHT_REQUIRED = HAS_LEFT
 )
 
 func ParseInput(r io.Reader) ([][]rune, error) {
@@ -77,6 +85,44 @@ func FindShape(board [][]rune, row, col int) rune {
 	default:
 		return UNKNOWN
 	}
+}
+
+func FindShapes(board [][]rune, row, col int) []rune {
+	var noUp = row == 0 || slices.Contains(UP_BLOCKERS, board[row-1][col])
+	var noDown = row == len(board)-1 || slices.Contains(DOWN_BLOCKERS, board[row+1][col])
+	var noLeft = col == 0 || slices.Contains(LEFT_BLOCKERS, board[row][col-1])
+	var noRight = col == len(board[row])-1 || slices.Contains(RIGHT_BLOCKERS, board[row][col+1])
+	var mustUp = row != 0 && slices.Contains(UP_REQUIRED, board[row-1][col])
+	var mustDown = row != len(board)-1 && slices.Contains(DOWN_REQUIRED, board[row+1][col])
+	var mustLeft = col != 0 && slices.Contains(LEFT_REQUIRED, board[row][col-1])
+	var mustRight = col != len(board[row])-1 && slices.Contains(RIGHT_REQUIRED, board[row][col+1])
+
+	var options = []rune{HORIZONTAL, VERTICAL, UP_LEFT, UP_RIGHT, DOWN_LEFT, DOWN_RIGHT}
+	if noUp {
+		options = slices.DeleteFunc(options, func(r rune) bool { return slices.Contains(HAS_UP, r) })
+	} else if mustUp {
+		options = slices.DeleteFunc(options, func(r rune) bool { return !slices.Contains(HAS_UP, r) })
+	}
+
+	if noDown {
+		options = slices.DeleteFunc(options, func(r rune) bool { return slices.Contains(HAS_DOWN, r) })
+	} else if mustDown {
+		options = slices.DeleteFunc(options, func(r rune) bool { return !slices.Contains(HAS_DOWN, r) })
+	}
+
+	if noLeft {
+		options = slices.DeleteFunc(options, func(r rune) bool { return slices.Contains(HAS_LEFT, r) })
+	} else if mustLeft {
+		options = slices.DeleteFunc(options, func(r rune) bool { return !slices.Contains(HAS_LEFT, r) })
+	}
+
+	if noRight {
+		options = slices.DeleteFunc(options, func(r rune) bool { return slices.Contains(HAS_RIGHT, r) })
+	} else if mustRight {
+		options = slices.DeleteFunc(options, func(r rune) bool { return !slices.Contains(HAS_RIGHT, r) })
+	}
+
+	return options
 }
 
 func TryUpdateBoard(board [][]rune) bool {
@@ -198,9 +244,15 @@ func PrintingTime(board [][]rune) int {
 
 func main() {
 	var board = assert1(ParseInput(os.Stdin))
-	fmt.Println(LoopSize(board, 0, 0))
-	fmt.Println(SizeMinusObstructions(board))
-	// for changed := true; changed; changed = TryUpdateBoard(board) {
-	// }
+	for changed := true; changed; changed = TryUpdateBoard(board) {
+	}
+	PrintBoard(board)
+	for row := range len(board) {
+		for col := range len(board[row]) {
+			if board[row][col] == UNKNOWN {
+				fmt.Printf("%d %d | %c %s\n", row, col, board[row][col], string(FindShapes(board, row, col)))
+			}
+		}
+	}
 	// fmt.Println(PrintingTime(board))
 }
