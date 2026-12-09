@@ -185,6 +185,17 @@ var neighbours = map[rune][]Direction{
 	DOWN_LEFT:  {DOWN, LEFT},
 }
 
+func ValidLoopPart(board [][]rune, row, col int) bool {
+	if row < 0 || row >= len(board) {
+		return false
+	} else if col < 0 || col >= len(board[col]) {
+		return false
+	}
+
+	var point = board[row][col]
+	return point != UNKNOWN && point != OBSTRUCTION
+}
+
 func LoopSize(board [][]rune, startRow, startCol int) int {
 	var row, col, loopSize = startRow, startCol, 1
 	// pick one direction to move arbitrarily
@@ -192,6 +203,10 @@ func LoopSize(board [][]rune, startRow, startCol int) int {
 	row, col = move(row, col, nextMove)
 
 	for row != startRow || col != startCol {
+		if !ValidLoopPart(board, row, col) {
+			return 0
+		}
+
 		var forbiddenDirection = opposite(nextMove)
 		var possibleMoves = neighbours[board[row][col]]
 		if possibleMoves[0] == forbiddenDirection {
@@ -219,10 +234,54 @@ func SizeMinusObstructions(board [][]rune) int {
 	return size
 }
 
+func TryAllPossibleBoards(board [][]rune, row, col int) ([][]rune, bool) {
+	for changed := true; changed; changed = TryUpdateBoard(board) {
+	}
+
+	if board[row][col] != UNKNOWN {
+		if board[row][col] != OBSTRUCTION {
+			var loopSize = LoopSize(board, row, col)
+			var expectedSize = SizeMinusObstructions(board)
+			if loopSize != 0 {
+				return board, loopSize == expectedSize
+			}
+		}
+
+		if col < len(board[row])-1 {
+			return TryAllPossibleBoards(board, row, col+1)
+		} else if row < len(board)-1 {
+			return TryAllPossibleBoards(board, row+1, 0)
+		} else {
+			return nil, false
+		}
+	}
+
+	var options = FindShapes(board, row, col)
+	for _, shape := range options {
+		var boardCopy = CloneBoard(board)
+		boardCopy[row][col] = shape
+		if board, valid := TryAllPossibleBoards(boardCopy, row, col); valid {
+			return board, true
+		}
+	}
+
+	return nil, false
+}
+
 func PrintBoard(board [][]rune) {
 	for _, row := range board {
 		fmt.Printf("%s\n", string(row))
 	}
+}
+
+func CloneBoard(board [][]rune) [][]rune {
+	var clone = make([][]rune, len(board))
+	for i := range len(board) {
+		var row = make([]rune, len(board[i]))
+		copy(row, board[i])
+		clone[i] = row
+	}
+	return clone
 }
 
 var basicPrintingTimes = map[rune]int{
@@ -244,15 +303,10 @@ func PrintingTime(board [][]rune) int {
 
 func main() {
 	var board = assert1(ParseInput(os.Stdin))
-	for changed := true; changed; changed = TryUpdateBoard(board) {
+	if validBoard, found := TryAllPossibleBoards(board, 0, 0); found {
+		PrintBoard(validBoard)
+		fmt.Println("Time to print:", PrintingTime(validBoard))
+	} else {
+		panic("no valid board found")
 	}
-	PrintBoard(board)
-	for row := range len(board) {
-		for col := range len(board[row]) {
-			if board[row][col] == UNKNOWN {
-				fmt.Printf("%d %d | %c %s\n", row, col, board[row][col], string(FindShapes(board, row, col)))
-			}
-		}
-	}
-	// fmt.Println(PrintingTime(board))
 }
