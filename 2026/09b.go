@@ -59,6 +59,8 @@ func ParseInput(r io.Reader) ([][]rune, error) {
 	return input, scanner.Err()
 }
 
+// Finds the trace that goes at (row, col), if there is only one possibility.
+// Otherwise, returns UNKNOWN.
 func FindShape(board [][]rune, row, col int) rune {
 	var noUp = row == 0 || slices.Contains(UP_BLOCKERS, board[row-1][col])
 	var noDown = row == len(board)-1 || slices.Contains(DOWN_BLOCKERS, board[row+1][col])
@@ -87,6 +89,7 @@ func FindShape(board [][]rune, row, col int) rune {
 	}
 }
 
+// Find all possibilities for the trace at (row, col)
 func FindShapes(board [][]rune, row, col int) []rune {
 	var noUp = row == 0 || slices.Contains(UP_BLOCKERS, board[row-1][col])
 	var noDown = row == len(board)-1 || slices.Contains(DOWN_BLOCKERS, board[row+1][col])
@@ -171,6 +174,7 @@ func TryUpdateRegion(board [][]rune, row, col int) bool {
 	return changed
 }
 
+// Assigns a trace to every space where there is only one possibility.
 func TryUpdateBoard(board [][]rune) bool {
 	var changed = false
 
@@ -224,6 +228,7 @@ var neighbours = map[rune][]Direction{
 	DOWN_LEFT:  {DOWN, LEFT},
 }
 
+// Returns true if (row, col) could be part of a loop
 func ValidLoopPart(board [][]rune, row, col int) bool {
 	if row < 0 || row >= len(board) {
 		return false
@@ -235,6 +240,8 @@ func ValidLoopPart(board [][]rune, row, col int) bool {
 	return point != UNKNOWN && point != OBSTRUCTION
 }
 
+// Finds the size of the loop thot contains (startRow, startCol)
+// Returns 0 if there is no loop there.
 func LoopSize(board [][]rune, startRow, startCol int) int {
 	var row, col, loopSize = startRow, startCol, 1
 	// pick one direction to move arbitrarily
@@ -261,6 +268,7 @@ func LoopSize(board [][]rune, startRow, startCol int) int {
 	return loopSize
 }
 
+// Finds the number of non-obstruction entries in the board.
 func SizeMinusObstructions(board [][]rune) int {
 	var size = 0
 	for row := range len(board) {
@@ -273,6 +281,8 @@ func SizeMinusObstructions(board [][]rune) int {
 	return size
 }
 
+// Attempts to fill in the board by trying all posibilities.
+// Entries that lead to a loop that doesn't cover the whole board are ignored.
 func TryAllPossibleBoards(board [][]rune, row, col int) ([][]rune, bool) {
 	if board[row][col] != UNKNOWN {
 		if board[row][col] != OBSTRUCTION {
