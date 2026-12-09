@@ -268,9 +268,17 @@ func TryAllPossibleBoards(board [][]rune, row, col int) ([][]rune, bool) {
 	return nil, false
 }
 
+var unicodeBoardCharacters = map[rune]rune{
+	'-': '─', '|': '│', '.': '·', '#': '█',
+	'F': '┌', 'J': '┘', '7': '┐', 'L': '└',
+}
+
 func PrintBoard(board [][]rune) {
-	for _, row := range board {
-		fmt.Printf("%s\n", string(row))
+	for row := range len(board) {
+		for col := range len(board[row]) {
+			fmt.Printf("%c", unicodeBoardCharacters[board[row][col]])
+		}
+		fmt.Println()
 	}
 }
 
@@ -303,7 +311,11 @@ func PrintingTime(board [][]rune) int {
 
 func main() {
 	var board = assert1(ParseInput(os.Stdin))
+	fmt.Println("Initial board:")
+	PrintBoard(board)
+	fmt.Println()
 	if validBoard, found := TryAllPossibleBoards(board, 0, 0); found {
+		fmt.Println("Valid board:")
 		PrintBoard(validBoard)
 		fmt.Println("Time to print:", PrintingTime(validBoard))
 	} else {
