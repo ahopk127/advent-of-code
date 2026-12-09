@@ -125,19 +125,58 @@ func FindShapes(board [][]rune, row, col int) []rune {
 	return options
 }
 
+func TryUpdateSquare(board [][]rune, row, col int) bool {
+	if board[row][col] != UNKNOWN {
+		return false
+	}
+
+	board[row][col] = FindShape(board, row, col)
+	return board[row][col] != UNKNOWN
+}
+
+func AddNeighbours(board [][]rune, neighbours *[]struct{ row, col int }, row, col int) {
+	var position = struct{ row, col int }{row, col}
+	if slices.Contains(*neighbours, position) {
+		return
+	}
+	if board[row][col] != UNKNOWN {
+		return
+	}
+
+	*neighbours = append(*neighbours, position)
+	if row > 0 {
+		AddNeighbours(board, neighbours, row-1, col)
+	}
+	if row < len(board)-1 {
+		AddNeighbours(board, neighbours, row+1, col)
+	}
+	if col > 0 {
+		AddNeighbours(board, neighbours, row, col-1)
+	}
+	if col < len(board)-1 {
+		AddNeighbours(board, neighbours, row, col+1)
+	}
+}
+
+// Only look at the provided item and its unknown neighbours
+func TryUpdateRegion(board [][]rune, row, col int) bool {
+	var neighbours []struct{ row, col int }
+	AddNeighbours(board, &neighbours, row, col)
+
+	var changed = false
+	for _, n := range neighbours {
+		changed = TryUpdateSquare(board, n.row, n.col) || changed
+	}
+
+	return changed
+}
+
 func TryUpdateBoard(board [][]rune) bool {
 	var changed = false
 
 	for row := range len(board) {
 		for col := range len(board[row]) {
-			if board[row][col] != UNKNOWN {
-				continue
-			}
-
-			board[row][col] = FindShape(board, row, col)
-			if board[row][col] != UNKNOWN {
-				changed = true
-			}
+			changed = TryUpdateSquare(board, row, col) || changed
 		}
 	}
 
@@ -235,9 +274,6 @@ func SizeMinusObstructions(board [][]rune) int {
 }
 
 func TryAllPossibleBoards(board [][]rune, row, col int) ([][]rune, bool) {
-	for changed := true; changed; changed = TryUpdateBoard(board) {
-	}
-
 	if board[row][col] != UNKNOWN {
 		if board[row][col] != OBSTRUCTION {
 			var loopSize = LoopSize(board, row, col)
@@ -260,6 +296,7 @@ func TryAllPossibleBoards(board [][]rune, row, col int) ([][]rune, bool) {
 	for _, shape := range options {
 		var boardCopy = CloneBoard(board)
 		boardCopy[row][col] = shape
+		TryUpdateRegion(boardCopy, row, col)
 		if board, valid := TryAllPossibleBoards(boardCopy, row, col); valid {
 			return board, true
 		}
@@ -312,6 +349,11 @@ func PrintingTime(board [][]rune) int {
 func main() {
 	var board = assert1(ParseInput(os.Stdin))
 	fmt.Println("Initial board:")
+	PrintBoard(board)
+	fmt.Println()
+	for changed := true; changed; changed = TryUpdateBoard(board) {
+	}
+	fmt.Println("After part A:")
 	PrintBoard(board)
 	fmt.Println()
 	if validBoard, found := TryAllPossibleBoards(board, 0, 0); found {
