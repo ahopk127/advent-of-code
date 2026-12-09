@@ -83,14 +83,13 @@ func TryUpdateBoard(board [][]rune) bool {
 	var changed = false
 
 	for row := range len(board) {
-		for col := range len(board) {
+		for col := range len(board[row]) {
 			if board[row][col] != UNKNOWN {
 				continue
 			}
 
 			board[row][col] = FindShape(board, row, col)
 			if board[row][col] != UNKNOWN {
-				fmt.Println(row, col, board[row][col])
 				changed = true
 			}
 		}
@@ -99,13 +98,32 @@ func TryUpdateBoard(board [][]rune) bool {
 	return changed
 }
 
+func PrintBoard(board [][]rune) {
+	for _, row := range board {
+		fmt.Printf("%s\n", string(row))
+	}
+}
+
+var basicPrintingTimes = map[rune]int{
+	UNKNOWN: 0, OBSTRUCTION: 0,
+	VERTICAL: 2, HORIZONTAL: 3, DOWN_RIGHT: 5, DOWN_LEFT: 7, UP_RIGHT: 11, UP_LEFT: 13,
+}
+
+func PrintingTime(board [][]rune) int {
+	var total = 0
+	for row := range len(board) {
+		for col := range len(board[row]) {
+			var baseTime = basicPrintingTimes[board[row][col]]
+			var positionFactor = 1 + row + 1000*col
+			total += baseTime * positionFactor
+		}
+	}
+	return total
+}
+
 func main() {
 	var board = assert1(ParseInput(os.Stdin))
 	for changed := true; changed; changed = TryUpdateBoard(board) {
-		for _, row := range board {
-			fmt.Printf("%s\n", string(row))
-		}
-		fmt.Println(changed)
-		fmt.Println()
 	}
+	fmt.Println(PrintingTime(board))
 }
